@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ultimate Control</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <span id="dot" class="dot" aria-hidden="true"></span>
+    <h1>Revelator IO 24</h1>
+    <span id="status" class="status">connecting…</span>
+  </header>
+
+  <main id="panel" class="offline">
+    <section class="mics">
+      <div class="mic" data-ch="1">
+        <div class="label"><span class="name" data-name="line/ch1/username">Channel 1</span><kbd>1</kbd></div>
+        <button class="toggle mute" data-param="line/ch1/mute" data-on="Muted" data-off="Live">Live</button>
+        <button class="toggle p48" data-param="line/ch1/48v" data-on="48V on" data-off="48V off" title="Phantom power">48V off</button>
+        <div class="meter" data-meter="mic0" title="Mic 1 input level"><i></i><b></b></div>
+      </div>
+      <div class="mic" data-ch="2">
+        <div class="label"><span class="name" data-name="line/ch2/username">Channel 2</span><kbd>2</kbd></div>
+        <button class="toggle mute" data-param="line/ch2/mute" data-on="Muted" data-off="Live">Live</button>
+        <button class="toggle p48" data-param="line/ch2/48v" data-on="48V on" data-off="48V off" title="Phantom power">48V off</button>
+        <div class="meter" data-meter="mic1" title="Mic 2 input level"><i></i><b></b></div>
+      </div>
+    </section>
+
+    <section class="main">
+      <button class="toggle mute big" data-param="main/ch1/mute" data-on="Main muted" data-off="Main live">Main live</button>
+      <div class="stereo" title="Main output level (L / R)">
+        <div class="meter" data-meter="main0"><i></i><b></b></div>
+        <div class="meter" data-meter="main1"><i></i><b></b></div>
+      </div>
+    </section>
+
+    <section class="levels">
+      <div class="level">
+        <div class="label"><span>Speakers</span><output data-out="global/mainOutVolume">–</output></div>
+        <input type="range" min="0" max="1" step="0.01" data-param="global/mainOutVolume" aria-label="Speaker volume">
+      </div>
+      <div class="level">
+        <div class="label">
+          <span>Headphones</span>
+          <button class="toggle mini" data-param="global/phonesMute" data-on="Muted" data-off="Mute" title="Headphone mute">Mute</button>
+          <output data-out="global/phonesVolume">–</output>
+        </div>
+        <input type="range" min="0" max="1" step="0.01" data-param="global/phonesVolume" aria-label="Headphone volume">
+      </div>
+    </section>
+  </main>
+
+  <footer><kbd>1</kbd> <kbd>2</kbd> mics · <kbd>M</kbd> main · scroll a slider to nudge it</footer>
+  <script src="app.js"></script>
+</body>
+</html>
