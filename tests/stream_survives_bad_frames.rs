@@ -83,6 +83,7 @@ async fn set_param_confirmed_waits_for_the_echo() {
 
     let mut driver = AsyncUcDriver::connect(&addr.to_string()).await.unwrap();
     driver.trace = false;
+    driver.set_device_endpoint(0x66);
     let v = driver
         .set_param_confirmed("main/ch1/mute", 1.0, Duration::from_secs(2))
         .await

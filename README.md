@@ -14,8 +14,10 @@ cargo test
 
 ## Usage
 
-Universal Control must be running: it hosts the UCNET server on
-`127.0.0.1:49670` that the device is reached through.
+The PreSonus Hardware Access Service (installed with Universal Control)
+must be running: it hosts the UCNET server on port 49670 that the device is
+reached through. The Universal Control window itself is just another client
+and can stay open.
 
 ```sh
 cargo run --bin app -- monitor              # print all traffic, reconnects on drop
@@ -26,8 +28,22 @@ cargo run --bin app -- main-mute on         # software main-bus mute UC doesn't 
 cargo run --bin app -- set line/ch1/volume 0.735
 ```
 
+From WSL2 (default NAT networking) `127.0.0.1` is the Linux VM, not Windows;
+point `--addr` at the Windows host instead:
+
+```sh
+cargo run --bin app -- --addr "$(ip route show default | awk '{print $3}'):49670" dump-state
+```
+
+The server gives the device an endpoint address that changes between
+service runs (it was `0x67` on an io24 in 2026-11, `0x66` in older captures),
+so the app finds it by subscribing to every candidate; `-v` prints which one
+answered, and `--endpoint 67` skips the search.
+
 `set` and the mute commands wait for the device to echo the new value back,
-so a confirmation line means the device accepted it. Known parameter paths
+so a confirmation line means the device accepted it. The device only echoes
+changes, so setting a value it already has is confirmed from the state it
+sent on connect. Known parameter paths
 are in [`src/params.rs`](src/params.rs); `dump-state` lists everything your
 device actually exposes.
 

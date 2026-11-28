@@ -137,6 +137,24 @@ The address pair in the UM packet seems to suggest that it's an identification p
 The first field of the ap (a / dst) is always 0, while the second field (b / src) is a
 value that later gets used in comms. Maybe the devices can route traffic between each other?
 
+**Update (2026-11, UC talking to a Revelator io24):** the second field is the
+*endpoint* being addressed, and the first is the client's own id. Replies swap
+them. The PreSonus Hardware Access Service (which owns port 49670) exposes
+several endpoints on one TCP connection, numbered consecutively per service run:
+
+| endpoint | answers `Subscribe` with |
+|----------|--------------------------|
+| 0x66     | ZM `UpdateMidiEndpoints` |
+| 0x67     | ZM `Synchronize` (the full device parameter tree), then `SubscriptionReply` |
+| 0x68     | ZM `UpdateDevices` (device list: name, serial, firmware, sample rates) |
+
+Endpoints that do not exist never answer. In the older captures in
+`header.rs` the device was 0x66, so the address is not fixed; UC subscribes to
+the lobby endpoints on startup and to the device only when its control panel
+is opened (`Subscribe` with `"clientInternalName": "ucapp"`, then FR
+`Listpresets/channel`). PVs to the device are echoed (to every subscriber)
+only when they change the value.
+
 ### ZM
 
 Most likely "zip message". Contains data compressed with `zlib`. In my testing

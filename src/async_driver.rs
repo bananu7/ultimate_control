@@ -1,5 +1,9 @@
+use std::collections::HashMap;
 use std::io::{Error, ErrorKind};
+use std::ops::RangeInclusive;
 use std::string::ToString;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use futures::StreamExt;
 use futures::sink::SinkExt;
@@ -21,10 +25,31 @@ pub const DEFAULT_ADDR: &str = "127.0.0.1:49670";
 /// and treats 3 s of silence as a dead connection.
 const KEEPALIVE_PERIOD: Duration = Duration::from_secs(1);
 
+/// Our own address in every address pair we send (the "a" side).
+pub const CLIENT_ID: u16 = 0x6b;
+
+/// Endpoint addresses probed when looking for the device. The server hands
+/// out small consecutive numbers per service run (one for the MIDI endpoint
+/// list, one per device, one for the device list), e.g. 0x66/0x67/0x68, so
+/// the device's address is not fixed. Endpoints that do not exist never reply.
+pub const ENDPOINT_RANGE: RangeInclusive<u16> = 0x60..=0x7f;
+
+/// How long `subscribe` waits for a device to answer with its state.
+const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
+
+const SUBSCRIBE_MSG: &str = r#"{"id": "Subscribe","clientName": "Universal Control","clientInternalName": "ucapp","clientType": "PC","clientDescription": "ultimate_control","clientIdentifier": "ultimate_control","clientOptions": "perm users","clientEncoding": 23117}"#;
+
 pub struct AsyncUcDriver {
     reader: SplitStream<Framed<TcpStream, PacketCodec>>,
     cmd_tx: mpsc::Sender<UcPacket>,
     udp_port: u16,
+    /// Endpoint address of the device; 0 until known.
+    device: Arc<AtomicU16>,
+    /// The `Synchronize` dump received while subscribing, handed out by the
+    /// next `wait_for_state`.
+    state: Option<Vec<Param>>,
+    /// Numeric parameter values as last reported by the device.
+    known: HashMap<String, f32>,
     /// Echo outgoing packets to stdout.
     pub trace: bool,
 }
@@ -47,15 +72,25 @@ impl AsyncUcDriver {
 
         let (tx, mut rx) = mpsc::channel(100);
 
+        let device = Arc::new(AtomicU16::new(0));
+
         // spawn hb task
         let hb_tx = tx.clone();
+        let hb_device = device.clone();
         tokio::spawn(async move {
             let mut interval = interval(KEEPALIVE_PERIOD);
 
             loop {
                 interval.tick().await;
+                let ep = hb_device.load(Ordering::Relaxed);
+                if ep == 0 {
+                    continue;
+                }
                 let res = hb_tx
-                    .send(UcPacket::KA(AddressPair { a: 0x6b, b: 0x66 }))
+                    .send(UcPacket::KA(AddressPair {
+                        a: CLIENT_ID,
+                        b: ep,
+                    }))
                     .await;
 
                 // explicit break to annotate return type
@@ -90,6 +125,9 @@ impl AsyncUcDriver {
             reader,
             cmd_tx: tx,
             udp_port,
+            device,
+            state: None,
+            known: HashMap::new(),
             trace: true,
         })
     }
@@ -101,37 +139,114 @@ impl AsyncUcDriver {
         self.cmd_tx.send(packet).await.map_err(to_io_err)
     }
 
-    // Notify the device about UDP port number to send subscription data to
-    async fn um(&mut self, port_number: u16) -> std::io::Result<()> {
-        self.send(UcPacket::UM {
-            ap: AddressPair { a: 0, b: 0x66 },
-            udp_port: port_number,
-        })
-        .await
+    /// Use a known device endpoint instead of discovering it. `subscribe`
+    /// then only subscribes to this one, and `set_param` works without
+    /// subscribing at all.
+    pub fn set_device_endpoint(&mut self, endpoint: u16) {
+        self.device.store(endpoint, Ordering::Relaxed);
     }
 
-    pub async fn subscribe(&mut self) -> std::io::Result<()> {
-        if self.trace {
-            println!("Subscribing on UDP port {}", self.udp_port);
+    /// Endpoint address of the device, once known.
+    pub fn device_endpoint(&self) -> Option<u16> {
+        match self.device.load(Ordering::Relaxed) {
+            0 => None,
+            ep => Some(ep),
         }
-        self.um(self.udp_port).await?;
+    }
 
-        let sub_msg_uc = r#"{"id": "Subscribe","clientName": "Universal Control","clientInternalName": "ucapp","clientType": "PC","clientDescription": "DESKTOP-VLS3MG2","clientIdentifier": "DESKTOP-VLS3MG2","clientOptions": "perm users","clientEncoding": 23117}"#;
-        self.send(UcPacket::JM(
-            AddressPair { a: 0x6b, b: 0x66 },
-            sub_msg_uc.to_string(),
-        ))
-        .await
+    fn device_ap(&self) -> std::io::Result<AddressPair> {
+        let ep = self.device_endpoint().ok_or_else(|| {
+            Error::new(
+                ErrorKind::NotConnected,
+                "device endpoint unknown: call subscribe() or set_device_endpoint() first",
+            )
+        })?;
+        Ok(AddressPair {
+            a: CLIENT_ID,
+            b: ep,
+        })
+    }
+
+    /// Subscribe to the device and wait for its `Synchronize` state dump.
+    ///
+    /// Without a pinned endpoint this subscribes to every address in
+    /// `ENDPOINT_RANGE` and takes the first one that answers with a
+    /// parameter tree as the device. The dump is kept for `wait_for_state`.
+    /// Returns the device's endpoint address.
+    pub async fn subscribe(&mut self) -> std::io::Result<u16> {
+        let candidates: Vec<u16> = match self.device_endpoint() {
+            Some(ep) => vec![ep],
+            None => ENDPOINT_RANGE.collect(),
+        };
+        if self.trace {
+            println!(
+                "Subscribing on UDP port {} to endpoint(s) {:#04x}..={:#04x}",
+                self.udp_port,
+                candidates[0],
+                candidates[candidates.len() - 1]
+            );
+        }
+        for &ep in &candidates {
+            // Tell the endpoint which UDP port to send updates to, then subscribe.
+            self.send(UcPacket::UM {
+                ap: AddressPair { a: 0, b: ep },
+                udp_port: self.udp_port,
+            })
+            .await?;
+            self.send(UcPacket::JM(
+                AddressPair {
+                    a: CLIENT_ID,
+                    b: ep,
+                },
+                SUBSCRIBE_MSG.to_string(),
+            ))
+            .await?;
+        }
+
+        let deadline = Instant::now() + SUBSCRIBE_WAIT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let next = timeout(remaining, self.next_packet()).await.map_err(|_| {
+                Error::new(
+                    ErrorKind::TimedOut,
+                    "no device answered the subscription with its state \
+                     (is the PreSonus service running and the device connected?)",
+                )
+            })?;
+            match next {
+                Some(Ok(UcPacket::ZM {
+                    ap,
+                    compressed_payload,
+                    ..
+                })) => {
+                    // Lobby endpoints answer with device/MIDI lists; only a
+                    // device sends a parameter tree.
+                    let params = params_from_zm(&compressed_payload).unwrap_or_default();
+                    if !params.is_empty() && candidates.contains(&ap.a) {
+                        self.set_device_endpoint(ap.a);
+                        self.known = params
+                            .iter()
+                            .filter_map(|p| Some((p.path.clone(), p.value.as_f64()? as f32)))
+                            .collect();
+                        self.state = Some(params);
+                        return Ok(ap.a);
+                    }
+                }
+                Some(Ok(other)) => {
+                    if self.trace {
+                        print_packet(&other, false);
+                    }
+                }
+                Some(Err(e)) => return Err(e),
+                None => return Err(Error::new(ErrorKind::ConnectionAborted, "stream ended")),
+            }
+        }
     }
 
     /// Set any numeric parameter, e.g. `main/ch1/hardwareMute` to `1.0`.
     pub async fn set_param(&mut self, name: &str, value: f32) -> std::io::Result<()> {
-        self.send(UcPacket::PV(
-            AddressPair { a: 0x6b, b: 0x66 },
-            name.to_string(),
-            value,
-        ))
-        .await
+        let ap = self.device_ap()?;
+        self.send(UcPacket::PV(ap, name.to_string(), value)).await
     }
 
     /// Set a boolean parameter (`1.0` on, `0.0` off).
@@ -139,8 +254,11 @@ impl AsyncUcDriver {
         self.set_param(name, if on { 1.0 } else { 0.0 }).await
     }
 
-    /// Set a parameter and wait for the device to echo it back, which it does
-    /// for every PV it accepts. Returns the echoed value.
+    /// Set a parameter and wait for the device to echo it back. Returns the
+    /// echoed value.
+    ///
+    /// The device only echoes a PV that changes the value, so when the state
+    /// from `subscribe` already holds `value` this returns it without waiting.
     pub async fn set_param_confirmed(
         &mut self,
         name: &str,
@@ -148,6 +266,9 @@ impl AsyncUcDriver {
         wait: Duration,
     ) -> std::io::Result<f32> {
         self.set_param(name, value).await?;
+        if self.known.get(name) == Some(&value) {
+            return Ok(value);
+        }
 
         let deadline = Instant::now() + wait;
         loop {
@@ -159,7 +280,10 @@ impl AsyncUcDriver {
                 )
             })?;
             match next {
-                Some(Ok(UcPacket::PV(_, echoed, v))) if echoed == name => return Ok(v),
+                Some(Ok(UcPacket::PV(_, echoed, v))) if echoed == name => {
+                    self.known.insert(echoed, v);
+                    return Ok(v);
+                }
                 Some(Ok(other)) => {
                     if self.trace {
                         print_packet(&other, false);
@@ -198,6 +322,9 @@ impl AsyncUcDriver {
     /// Wait for the `Synchronize` state dump the device sends after a
     /// subscription and return it as flat `path = value` parameters.
     pub async fn wait_for_state(&mut self, wait: Duration) -> std::io::Result<Vec<Param>> {
+        if let Some(state) = self.state.take() {
+            return Ok(state);
+        }
         let deadline = Instant::now() + wait;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
