@@ -19,16 +19,22 @@
         <div class="label"><span class="name" data-name="line/ch1/username">Channel 1</span><kbd>1</kbd></div>
         <button class="toggle mute" data-param="line/ch1/mute" data-on="Muted" data-off="Live">Live</button>
         <button class="toggle p48" data-param="line/ch1/48v" data-on="48V on" data-off="48V off" title="Phantom power">48V off</button>
+        <div class="meter" data-meter="mic0" title="Mic 1 input level"><i></i><b></b></div>
       </div>
       <div class="mic" data-ch="2">
         <div class="label"><span class="name" data-name="line/ch2/username">Channel 2</span><kbd>2</kbd></div>
         <button class="toggle mute" data-param="line/ch2/mute" data-on="Muted" data-off="Live">Live</button>
         <button class="toggle p48" data-param="line/ch2/48v" data-on="48V on" data-off="48V off" title="Phantom power">48V off</button>
+        <div class="meter" data-meter="mic1" title="Mic 2 input level"><i></i><b></b></div>
       </div>
     </section>
 
     <section class="main">
       <button class="toggle mute big" data-param="main/ch1/mute" data-on="Main muted" data-off="Main live">Main live</button>
+      <div class="stereo" title="Main output level (L / R)">
+        <div class="meter" data-meter="main0"><i></i><b></b></div>
+        <div class="meter" data-meter="main1"><i></i><b></b></div>
+      </div>
     </section>
 
     <section class="levels">

@@ -15,6 +15,7 @@ use tokio::time::{Duration, Instant, interval, timeout};
 use tokio_util::codec::Framed;
 
 use crate::async_packet::PacketCodec;
+use crate::meters::{MeterBlock, parse_meter_packet};
 use crate::semantic::{Param, params_from_zm, print_packet};
 use crate::types::{AddressPair, UcPacket};
 
@@ -54,6 +55,9 @@ fn random_client_id() -> u16 {
     CLIENT_ID_RANGE.start + (h.finish() % span as u64) as u16
 }
 
+/// Meter blocks buffered for `take_meters` (about a second's worth).
+const METER_QUEUE: usize = 64;
+
 const SUBSCRIBE_MSG: &str = r#"{"id": "Subscribe","clientName": "Universal Control","clientInternalName": "ucapp","clientType": "PC","clientDescription": "ultimate_control","clientIdentifier": "ultimate_control","clientOptions": "perm users","clientEncoding": 23117}"#;
 
 pub struct AsyncUcDriver {
@@ -69,6 +73,7 @@ pub struct AsyncUcDriver {
     state: Option<Vec<Param>>,
     /// Numeric parameter values as last reported by the device.
     known: HashMap<String, f32>,
+    meters: Option<mpsc::Receiver<MeterBlock>>,
     /// Echo outgoing packets to stdout.
     pub trace: bool,
 }
@@ -146,16 +151,26 @@ impl AsyncUcDriver {
             Ok::<(), std::io::Error>(())
         });
 
+        // The device streams meter packets here once subscribed (see UM).
         let udp_socket = UdpSocket::bind("127.0.0.1:0").await?;
         let udp_port = udp_socket.local_addr()?.port();
 
-        let mut buf = [0; 1024];
-        // spawn udp reader task
+        let (meter_tx, meter_rx) = mpsc::channel(METER_QUEUE);
         tokio::spawn(async move {
-            while let Ok((len, addr)) = udp_socket.recv_from(&mut buf).await {
-                println!("{:?} bytes received from {:?}", len, addr);
+            let mut buf = [0; 2048];
+            loop {
+                tokio::select! {
+                    // driver (and its receiver) dropped
+                    _ = meter_tx.closed() => break,
+                    r = udp_socket.recv_from(&mut buf) => {
+                        let Ok((len, _)) = r else { break };
+                        if let Ok(block) = parse_meter_packet(&buf[..len]) {
+                            // Nobody reading fast enough: drop, meters are lossy.
+                            let _ = meter_tx.try_send(block);
+                        }
+                    }
+                }
             }
-            Ok::<(), std::io::Error>(())
         });
 
         Ok(AsyncUcDriver {
@@ -166,8 +181,17 @@ impl AsyncUcDriver {
             device,
             state: None,
             known: HashMap::new(),
+            meters: Some(meter_rx),
             trace: true,
         })
+    }
+
+    /// Meter blocks (`levl`, `redu`, ...) the device streams over UDP while
+    /// subscribed, ~40/s each. Can be taken once; blocks are dropped while
+    /// the receiver lags. Only arrives when this process runs on the same
+    /// machine as the service (it sends to 127.0.0.1).
+    pub fn take_meters(&mut self) -> Option<mpsc::Receiver<MeterBlock>> {
+        self.meters.take()
     }
 
     async fn send(&mut self, packet: UcPacket) -> std::io::Result<()> {

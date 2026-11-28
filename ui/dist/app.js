@@ -134,3 +134,52 @@ listen("param", (e) => {
 });
 
 invoke("snapshot").then(applySnapshot);
+
+// ---- Level meters -------------------------------------------------------
+// Events carry linear peaks (0..1) ~40 times a second; bars rise instantly,
+// fall at RELEASE dB/s, and show a peak marker held for PEAK_HOLD ms.
+const FLOOR_DB = -60;
+const RELEASE = 24;
+const PEAK_HOLD = 1000;
+const STALE_MS = 300;
+
+const meters = new Map(
+  $all(".meter").map((el) => [
+    el.dataset.meter,
+    { el, target: FLOOR_DB, shown: FLOOR_DB, peak: FLOOR_DB, peakAt: 0 },
+  ]),
+);
+let lastMeters = 0;
+
+const toDb = (lin) => (lin > 0 ? Math.max(FLOOR_DB, 20 * Math.log10(lin)) : FLOOR_DB);
+const pct = (db) => `${((db - FLOOR_DB) / -FLOOR_DB) * 100}%`;
+
+listen("meters", (e) => {
+  lastMeters = performance.now();
+  const set = (key, lin) => {
+    const m = meters.get(key);
+    if (m) m.target = toDb(lin);
+  };
+  e.payload.mic.forEach((v, i) => set(`mic${i}`, v));
+  e.payload.main.forEach((v, i) => set(`main${i}`, v));
+});
+
+let lastFrame = performance.now();
+function frame(now) {
+  const dt = (now - lastFrame) / 1000;
+  lastFrame = now;
+  const stale = now - lastMeters > STALE_MS;
+  for (const m of meters.values()) {
+    const target = stale ? FLOOR_DB : m.target;
+    m.shown = Math.max(target, m.shown - RELEASE * dt);
+    if (m.shown >= m.peak || now - m.peakAt > PEAK_HOLD) {
+      if (m.shown >= m.peak) m.peakAt = now;
+      m.peak = Math.max(m.shown, m.peak - RELEASE * dt);
+    }
+    m.el.style.setProperty("--lvl", pct(m.shown));
+    m.el.style.setProperty("--peak", pct(m.peak));
+    m.el.style.setProperty("--peak-o", m.peak > FLOOR_DB + 1 ? "0.9" : "0");
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);

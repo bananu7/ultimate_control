@@ -127,4 +127,33 @@ input[type=range]::-webkit-slider-thumb {
   border: 2px solid var(--accent);
 }
 
+/* Level meters: -60..0 dBFS across the width; green to -12, amber to -3. */
+.meter {
+  --lvl: 0%;
+  --peak: 0%;
+  position: relative;
+  height: 8px;
+  border-radius: 3px;
+  background: #2a2e37;
+  overflow: hidden;
+}
+.meter i {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right, var(--live) 0 80%, var(--amber) 80% 95%, var(--mute) 95%);
+  clip-path: inset(0 calc(100% - var(--lvl)) 0 0);
+}
+.meter b {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--peak);
+  width: 2px;
+  margin-left: -2px;
+  background: var(--text);
+  opacity: var(--peak-o, 0);
+}
+.stereo { display: flex; flex-direction: column; gap: 3px; margin-top: 10px; }
+.stereo .meter { height: 6px; }
+
 footer { padding: 10px 16px 14px; color: var(--muted-text); font-size: 11px; text-align: center; }
