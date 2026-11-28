@@ -17,6 +17,10 @@ struct Cli {
     #[arg(short, long)]
     verbose: bool,
 
+    /// Device endpoint address (hex, e.g. 67). Found automatically when omitted.
+    #[arg(long, value_parser = parse_hex)]
+    endpoint: Option<u16>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -29,11 +33,12 @@ enum Command {
     DumpState,
     /// Print a single parameter from the device state.
     Get { param: String },
-    /// Set any parameter, e.g. `set main/ch1/hardwareMute 1`.
+    /// Set any parameter, e.g. `set line/ch1/volume 0.735`.
     Set { param: String, value: f32 },
-    /// Software mute of the main bus (main/ch1/mute).
+    /// Mute the main bus (main/ch1/mute). Use this one to mute.
     MainMute { state: Switch },
-    /// The mute the physical button toggles (main/ch1/hardwareMute).
+    /// Physical mute button state (main/ch1/hardwareMute). The io24 accepts
+    /// and then reverts it within ~70 ms, so it does not stay muted.
     HardwareMute { state: Switch },
     /// Mute line channel 1.
     Ch1Mute { state: Switch },
@@ -58,10 +63,20 @@ const ECHO_WAIT: Duration = Duration::from_secs(2);
 const STATE_WAIT: Duration = Duration::from_secs(5);
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
+fn parse_hex(s: &str) -> Result<u16, String> {
+    u16::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| e.to_string())
+}
+
 async fn connect(cli: &Cli) -> std::io::Result<AsyncUcDriver> {
     let mut driver = AsyncUcDriver::connect(&cli.addr).await?;
     driver.trace = cli.verbose;
-    driver.subscribe().await?;
+    if let Some(ep) = cli.endpoint {
+        driver.set_device_endpoint(ep);
+    }
+    let ep = driver.subscribe().await?;
+    if cli.verbose {
+        println!("Device found at endpoint {ep:#04x}");
+    }
     Ok(driver)
 }
 
@@ -77,11 +92,16 @@ async fn monitor(cli: &Cli) {
         match AsyncUcDriver::connect(&cli.addr).await {
             Ok(mut driver) => {
                 driver.trace = true;
+                if let Some(ep) = cli.endpoint {
+                    driver.set_device_endpoint(ep);
+                }
                 println!("Connected to {}", cli.addr);
-                if let Err(e) = driver.subscribe().await {
-                    println!("Subscribe failed: {e}");
-                } else {
-                    driver.read_response().await;
+                match driver.subscribe().await {
+                    Ok(ep) => {
+                        println!("Device found at endpoint {ep:#04x}");
+                        driver.read_response().await;
+                    }
+                    Err(e) => println!("Subscribe failed: {e}"),
                 }
                 println!("Disconnected, retrying in {RECONNECT_DELAY:?}");
             }
