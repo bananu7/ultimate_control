@@ -25,8 +25,11 @@ pub const DEFAULT_ADDR: &str = "127.0.0.1:49670";
 /// and treats 3 s of silence as a dead connection.
 const KEEPALIVE_PERIOD: Duration = Duration::from_secs(1);
 
-/// Our own address in every address pair we send (the "a" side).
-pub const CLIENT_ID: u16 = 0x6b;
+/// Client ids are drawn from here. Addresses are routed globally across all
+/// connections to the service, and Universal Control itself uses one-letter
+/// ids (0x64, 0x6a, 0x6b, ...), so sharing one would steal its replies.
+/// The service accepts any 16-bit id.
+const CLIENT_ID_RANGE: std::ops::Range<u16> = 0x1000..0x8000;
 
 /// Endpoint addresses probed when looking for the device. The server hands
 /// out small consecutive numbers per service run (one for the MIDI endpoint
@@ -34,8 +37,22 @@ pub const CLIENT_ID: u16 = 0x6b;
 /// the device's address is not fixed. Endpoints that do not exist never reply.
 pub const ENDPOINT_RANGE: RangeInclusive<u16> = 0x60..=0x7f;
 
-/// How long `subscribe` waits for a device to answer with its state.
+/// How long a pinned endpoint gets to answer with its state.
 const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long each candidate gets during discovery. Real endpoints answer in
+/// well under 100 ms. Candidates are tried one at a time, lowest first, and
+/// the scan stops at the device, so it rarely reaches the addresses other
+/// clients (such as the UC window) use, which would receive our Subscribe.
+const PROBE_WAIT: Duration = Duration::from_millis(300);
+
+fn random_client_id() -> u16 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    let span = CLIENT_ID_RANGE.end - CLIENT_ID_RANGE.start;
+    CLIENT_ID_RANGE.start + (h.finish() % span as u64) as u16
+}
 
 const SUBSCRIBE_MSG: &str = r#"{"id": "Subscribe","clientName": "Universal Control","clientInternalName": "ucapp","clientType": "PC","clientDescription": "ultimate_control","clientIdentifier": "ultimate_control","clientOptions": "perm users","clientEncoding": 23117}"#;
 
@@ -43,6 +60,8 @@ pub struct AsyncUcDriver {
     reader: SplitStream<Framed<TcpStream, PacketCodec>>,
     cmd_tx: mpsc::Sender<UcPacket>,
     udp_port: u16,
+    /// Our own address (the "a" side of every address pair we send).
+    client_id: u16,
     /// Endpoint address of the device; 0 until known.
     device: Arc<AtomicU16>,
     /// The `Synchronize` dump received while subscribing, handed out by the
@@ -73,6 +92,7 @@ impl AsyncUcDriver {
         let (tx, mut rx) = mpsc::channel(100);
 
         let device = Arc::new(AtomicU16::new(0));
+        let client_id = random_client_id();
 
         // spawn hb task
         let hb_tx = tx.clone();
@@ -88,7 +108,7 @@ impl AsyncUcDriver {
                 }
                 let res = hb_tx
                     .send(UcPacket::KA(AddressPair {
-                        a: CLIENT_ID,
+                        a: client_id,
                         b: ep,
                     }))
                     .await;
@@ -125,6 +145,7 @@ impl AsyncUcDriver {
             reader,
             cmd_tx: tx,
             udp_port,
+            client_id,
             device,
             state: None,
             known: HashMap::new(),
@@ -146,6 +167,11 @@ impl AsyncUcDriver {
         self.device.store(endpoint, Ordering::Relaxed);
     }
 
+    /// Our client id; replies from the device are addressed to it.
+    pub fn client_id(&self) -> u16 {
+        self.client_id
+    }
+
     /// Endpoint address of the device, once known.
     pub fn device_endpoint(&self) -> Option<u16> {
         match self.device.load(Ordering::Relaxed) {
@@ -162,57 +188,76 @@ impl AsyncUcDriver {
             )
         })?;
         Ok(AddressPair {
-            a: CLIENT_ID,
+            a: self.client_id,
             b: ep,
         })
     }
 
     /// Subscribe to the device and wait for its `Synchronize` state dump.
     ///
-    /// Without a pinned endpoint this subscribes to every address in
-    /// `ENDPOINT_RANGE` and takes the first one that answers with a
-    /// parameter tree as the device. The dump is kept for `wait_for_state`.
-    /// Returns the device's endpoint address.
+    /// Without a pinned endpoint this tries the addresses in
+    /// `ENDPOINT_RANGE` one at a time, lowest first, and takes the first one
+    /// that answers with a parameter tree as the device. The dump is kept
+    /// for `wait_for_state`. Returns the device's endpoint address.
     pub async fn subscribe(&mut self) -> std::io::Result<u16> {
-        let candidates: Vec<u16> = match self.device_endpoint() {
-            Some(ep) => vec![ep],
-            None => ENDPOINT_RANGE.collect(),
-        };
         if self.trace {
             println!(
-                "Subscribing on UDP port {} to endpoint(s) {:#04x}..={:#04x}",
-                self.udp_port,
-                candidates[0],
-                candidates[candidates.len() - 1]
+                "Subscribing as client {:#06x} on UDP port {}",
+                self.client_id, self.udp_port
             );
         }
-        for &ep in &candidates {
-            // Tell the endpoint which UDP port to send updates to, then subscribe.
-            self.send(UcPacket::UM {
-                ap: AddressPair { a: 0, b: ep },
-                udp_port: self.udp_port,
-            })
-            .await?;
-            self.send(UcPacket::JM(
-                AddressPair {
-                    a: CLIENT_ID,
-                    b: ep,
-                },
-                SUBSCRIBE_MSG.to_string(),
-            ))
-            .await?;
+        if let Some(ep) = self.device_endpoint() {
+            return match self.try_endpoint(ep, &[ep], SUBSCRIBE_WAIT).await? {
+                Some(found) => Ok(found),
+                None => Err(Error::new(
+                    ErrorKind::TimedOut,
+                    format!("endpoint {ep:#04x} did not answer with device state"),
+                )),
+            };
         }
+        let mut tried = Vec::new();
+        for ep in ENDPOINT_RANGE {
+            tried.push(ep);
+            if let Some(found) = self.try_endpoint(ep, &tried, PROBE_WAIT).await? {
+                return Ok(found);
+            }
+        }
+        Err(Error::new(
+            ErrorKind::TimedOut,
+            "no device answered the subscription with its state \
+             (is the PreSonus service running and the device connected?)",
+        ))
+    }
 
-        let deadline = Instant::now() + SUBSCRIBE_WAIT;
+    /// Subscribe to `ep` and wait up to `wait` for a state dump from any
+    /// endpoint in `accept` (a slow earlier candidate may answer late).
+    async fn try_endpoint(
+        &mut self,
+        ep: u16,
+        accept: &[u16],
+        wait: Duration,
+    ) -> std::io::Result<Option<u16>> {
+        // Tell the endpoint which UDP port to send updates to, then subscribe.
+        self.send(UcPacket::UM {
+            ap: AddressPair { a: 0, b: ep },
+            udp_port: self.udp_port,
+        })
+        .await?;
+        self.send(UcPacket::JM(
+            AddressPair {
+                a: self.client_id,
+                b: ep,
+            },
+            SUBSCRIBE_MSG.to_string(),
+        ))
+        .await?;
+
+        let deadline = Instant::now() + wait;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let next = timeout(remaining, self.next_packet()).await.map_err(|_| {
-                Error::new(
-                    ErrorKind::TimedOut,
-                    "no device answered the subscription with its state \
-                     (is the PreSonus service running and the device connected?)",
-                )
-            })?;
+            let Ok(next) = timeout(remaining, self.next_packet()).await else {
+                return Ok(None);
+            };
             match next {
                 Some(Ok(UcPacket::ZM {
                     ap,
@@ -222,14 +267,14 @@ impl AsyncUcDriver {
                     // Lobby endpoints answer with device/MIDI lists; only a
                     // device sends a parameter tree.
                     let params = params_from_zm(&compressed_payload).unwrap_or_default();
-                    if !params.is_empty() && candidates.contains(&ap.a) {
+                    if !params.is_empty() && accept.contains(&ap.a) {
                         self.set_device_endpoint(ap.a);
                         self.known = params
                             .iter()
                             .filter_map(|p| Some((p.path.clone(), p.value.as_f64()? as f32)))
                             .collect();
                         self.state = Some(params);
-                        return Ok(ap.a);
+                        return Ok(Some(ap.a));
                     }
                 }
                 Some(Ok(other)) => {

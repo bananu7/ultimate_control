@@ -9,7 +9,7 @@ use futures::{SinkExt, StreamExt};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use tokio::net::TcpListener;
 use tokio_util::codec::Framed;
-use ultimate_control::async_driver::{AsyncUcDriver, CLIENT_ID};
+use ultimate_control::async_driver::AsyncUcDriver;
 use ultimate_control::async_packet::PacketCodec;
 use ultimate_control::types::{AddressPair, UcPacket};
 
@@ -18,12 +18,9 @@ const MIDI: u16 = 0x66;
 const DEVICE: u16 = 0x67;
 const DEVICES: u16 = 0x68;
 
-fn zm(from: u16, compressed: Vec<u8>) -> UcPacket {
+fn zm(from: u16, to: u16, compressed: Vec<u8>) -> UcPacket {
     UcPacket::ZM {
-        ap: AddressPair {
-            a: from,
-            b: CLIENT_ID,
-        },
+        ap: AddressPair { a: from, b: to },
         unknown: 0,
         compressed_payload: compressed,
     }
@@ -31,7 +28,7 @@ fn zm(from: u16, compressed: Vec<u8>) -> UcPacket {
 
 /// Answers subscriptions like the real service: lobby endpoints with lists,
 /// the device with its state, unknown endpoints not at all. Echoes PVs sent
-/// to the device; records every endpoint a PV or KA was addressed to.
+/// to the device; records every Subscribe, PV and KA it receives.
 async fn fake_service(listener: TcpListener, seen: tokio::sync::mpsc::Sender<UcPacket>) {
     let (sock, _) = listener.accept().await.unwrap();
     let mut framed = Framed::new(sock, PacketCodec {});
@@ -40,30 +37,28 @@ async fn fake_service(listener: TcpListener, seen: tokio::sync::mpsc::Sender<UcP
             UcPacket::JM(ap, json) if json.contains("Subscribe") => match ap.b {
                 MIDI => Some(zm(
                     MIDI,
+                    ap.a,
                     compress_to_vec_zlib(br#"{"id": "UpdateMidiEndpoints","endpointList": []}"#, 6),
                 )),
-                DEVICE => Some(zm(DEVICE, IO24_STATE.to_vec())),
+                DEVICE => Some(zm(DEVICE, ap.a, IO24_STATE.to_vec())),
                 DEVICES => Some(zm(
                     DEVICES,
+                    ap.a,
                     compress_to_vec_zlib(br#"{"id": "UpdateDevices","deviceList": []}"#, 6),
                 )),
                 _ => None,
             },
             // The real device stays silent when a PV does not change the
             // value; this one is only ever set to its current value below.
-            UcPacket::PV(ap, name, v) if ap.b == DEVICE && name != "main/ch1/hardwareMute" => {
-                Some(UcPacket::PV(
-                    AddressPair {
-                        a: DEVICE,
-                        b: CLIENT_ID,
-                    },
-                    name.clone(),
-                    *v,
-                ))
-            }
+            UcPacket::PV(ap, name, v) if ap.b == DEVICE && name != "main/ch1/hardwareMute" => Some(
+                UcPacket::PV(AddressPair { a: DEVICE, b: ap.a }, name.clone(), *v),
+            ),
             _ => None,
         };
-        if matches!(packet, UcPacket::PV(..) | UcPacket::KA(..)) {
+        if matches!(
+            packet,
+            UcPacket::PV(..) | UcPacket::KA(..) | UcPacket::JM(..)
+        ) {
             let _ = seen.send(packet).await;
         }
         if let Some(r) = reply {
@@ -116,9 +111,20 @@ async fn subscribe_finds_the_device_endpoint_and_uses_it() {
     // keep-alives too (sent every second once the device is known)
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     let mut ka_seen = false;
+    let me = driver.client_id();
+    assert!(
+        me >= 0x1000,
+        "client id {me:#x} may collide with UC's own ids"
+    );
     while let Ok(Some(p)) = tokio::time::timeout_at(deadline, seen.recv()).await {
         match p {
-            UcPacket::PV(ap, ..) => assert_eq!(ap.b, DEVICE),
+            // the scan stops at the device: nothing above it (where other
+            // clients' ids live) gets a Subscribe
+            UcPacket::JM(ap, _) => {
+                assert_eq!(ap.a, me);
+                assert!(ap.b <= DEVICE, "subscribed past the device to {:#x}", ap.b);
+            }
+            UcPacket::PV(ap, ..) => assert_eq!((ap.a, ap.b), (me, DEVICE)),
             UcPacket::KA(ap) => {
                 assert_eq!(ap.b, DEVICE);
                 ka_seen = true;

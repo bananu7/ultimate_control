@@ -33,11 +33,12 @@ enum Command {
     DumpState,
     /// Print a single parameter from the device state.
     Get { param: String },
-    /// Set any parameter, e.g. `set main/ch1/hardwareMute 1`.
+    /// Set any parameter, e.g. `set line/ch1/volume 0.735`.
     Set { param: String, value: f32 },
-    /// Software mute of the main bus (main/ch1/mute).
+    /// Mute the main bus (main/ch1/mute). Use this one to mute.
     MainMute { state: Switch },
-    /// The mute the physical button toggles (main/ch1/hardwareMute).
+    /// Physical mute button state (main/ch1/hardwareMute). The io24 accepts
+    /// and then reverts it within ~70 ms, so it does not stay muted.
     HardwareMute { state: Switch },
     /// Mute line channel 1.
     Ch1Mute { state: Switch },

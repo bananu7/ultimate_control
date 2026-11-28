@@ -23,8 +23,8 @@ and can stay open.
 cargo run --bin app -- monitor              # print all traffic, reconnects on drop
 cargo run --bin app -- dump-state           # every parameter path and value
 cargo run --bin app -- get main/ch1/mute
-cargo run --bin app -- hardware-mute on     # what the physical mute button does
-cargo run --bin app -- main-mute on         # software main-bus mute UC doesn't expose
+cargo run --bin app -- main-mute on         # mute the main bus (main-mute off to unmute)
+cargo run --bin app -- hardware-mute on     # physical button state; the io24 reverts it at once
 cargo run --bin app -- set line/ch1/volume 0.735
 ```
 
