@@ -73,6 +73,23 @@ pub struct AsyncUcDriver {
     pub trace: bool,
 }
 
+/// Sends PVs to the device on a driver's connection; see
+/// `AsyncUcDriver::param_sender`. Fails once the connection is gone.
+#[derive(Clone)]
+pub struct ParamSender {
+    ap: AddressPair,
+    cmd_tx: mpsc::Sender<UcPacket>,
+}
+
+impl ParamSender {
+    pub async fn set_param(&self, name: &str, value: f32) -> std::io::Result<()> {
+        self.cmd_tx
+            .send(UcPacket::PV(self.ap.clone(), name.to_string(), value))
+            .await
+            .map_err(to_io_err)
+    }
+}
+
 fn to_io_err(e: impl ToString) -> std::io::Error {
     Error::other(e.to_string())
 }
@@ -158,6 +175,15 @@ impl AsyncUcDriver {
             print_packet(&packet, true);
         }
         self.cmd_tx.send(packet).await.map_err(to_io_err)
+    }
+
+    /// A cloneable handle for setting parameters while another task reads
+    /// from this driver with `next_packet`. Call after `subscribe`.
+    pub fn param_sender(&self) -> std::io::Result<ParamSender> {
+        Ok(ParamSender {
+            ap: self.device_ap()?,
+            cmd_tx: self.cmd_tx.clone(),
+        })
     }
 
     /// Use a known device endpoint instead of discovering it. `subscribe`

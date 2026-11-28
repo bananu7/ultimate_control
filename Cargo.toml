@@ -6,6 +6,8 @@ rust-version = "1.85"
 description = "Reverse-engineered Rust client for the PreSonus Universal Control (UCNET) protocol"
 license = "MIT"
 repository = "https://github.com/bananu7/ultimate_control"
+# The Tauri panel is its own crate (Windows-only deps, not built by CI).
+exclude = ["ui"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
