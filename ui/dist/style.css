@@ -99,6 +99,15 @@ button.mute.big { width: 100%; font-size: 18px; padding: 18px; }
 button.p48 { font-size: 12px; padding: 6px; color: var(--muted-text); }
 button.p48.on { color: #1a1200; background: var(--amber); border-color: var(--amber); }
 
+button.mini {
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: #2a2e37;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
 button.mini { font-size: 11px; padding: 3px 8px; text-transform: none; letter-spacing: 0; }
 button.mini.on { background: var(--mute); border-color: var(--mute); }
 

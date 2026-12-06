@@ -31,10 +31,52 @@ function render(path) {
   for (const el of $all(`[data-out="${path}"]`)) {
     el.textContent = `${Math.round(num(v) * 100)}%`;
   }
+  if (path === SPK) renderSpeakerMute();
   for (const el of $all(`[data-name="${path}"]`)) {
     if (typeof v === "string" && v) el.textContent = v;
   }
 }
+
+// Speaker mute. The io24 has no speaker mute parameter (the physical button's
+// hardwareMute is reverted by the device when set remotely), so this is a
+// soft mute: volume to 0, remembering the level to restore. Volume 0 counts
+// as muted, so turning the knob up unmutes.
+const SPK = "global/mainOutVolume";
+const SPK_KEY = "speakerLevelBeforeMute";
+const spkBtn = document.getElementById("spk-mute");
+
+function speakerMuted() {
+  return num(values.get(SPK) ?? 1) <= 0.001;
+}
+
+function renderSpeakerMute() {
+  const on = speakerMuted();
+  spkBtn.classList.toggle("on", on);
+  spkBtn.textContent = on ? "Muted" : "Mute";
+  spkBtn.setAttribute("aria-pressed", String(on));
+}
+
+function savedSpeakerLevel() {
+  try {
+    const v = Number(localStorage.getItem(SPK_KEY));
+    return v > 0.001 && v <= 1 ? v : 0.3;
+  } catch {
+    return 0.3;
+  }
+}
+
+spkBtn.addEventListener("click", () => {
+  if (speakerMuted()) {
+    send(SPK, savedSpeakerLevel());
+  } else {
+    try {
+      localStorage.setItem(SPK_KEY, String(num(values.get(SPK))));
+    } catch {
+      /* storage unavailable: unmute falls back to 30% */
+    }
+    send(SPK, 0);
+  }
+});
 
 function renderAll() {
   for (const path of values.keys()) render(path);

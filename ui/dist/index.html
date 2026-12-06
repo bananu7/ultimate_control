@@ -39,7 +39,11 @@
 
     <section class="levels">
       <div class="level">
-        <div class="label"><span>Speakers</span><output data-out="global/mainOutVolume">–</output></div>
+        <div class="label">
+          <span>Speakers</span>
+          <button class="mini" id="spk-mute" title="Speaker mute (volume to 0, restores the previous level)">Mute</button>
+          <output data-out="global/mainOutVolume">–</output>
+        </div>
         <input type="range" min="0" max="1" step="0.01" data-param="global/mainOutVolume" aria-label="Speaker volume">
       </div>
       <div class="level">
