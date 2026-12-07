@@ -24,12 +24,14 @@ function render(path) {
       el.textContent = on ? el.dataset.on : el.dataset.off;
       el.setAttribute("aria-pressed", String(on));
     } else if (el.type === "range" && !dragging.has(path)) {
-      el.value = num(v);
-      el.style.setProperty("--fill", `${num(v) * 100}%`);
+      const shown = displayLevel(path);
+      el.value = shown;
+      el.style.setProperty("--fill", `${shown * 100}%`);
+      el.classList.toggle("muted", path === SPK && speakerMuted());
     }
   }
   for (const el of $all(`[data-out="${path}"]`)) {
-    el.textContent = `${Math.round(num(v) * 100)}%`;
+    el.textContent = `${Math.round(displayLevel(path) * 100)}%`;
   }
   if (path === SPK) renderSpeakerMute();
   for (const el of $all(`[data-name="${path}"]`)) {
@@ -40,7 +42,8 @@ function render(path) {
 // Speaker mute. The io24 has no speaker mute parameter (the physical button's
 // hardwareMute is reverted by the device when set remotely), so this is a
 // soft mute: volume to 0, remembering the level to restore. Volume 0 counts
-// as muted, so turning the knob up unmutes.
+// as muted, so turning the knob up unmutes. While muted the slider shows
+// (and edits) the level that unmuting restores, like the headphone slider.
 const SPK = "global/mainOutVolume";
 const SPK_KEY = "speakerLevelBeforeMute";
 const spkBtn = document.getElementById("spk-mute");
@@ -59,9 +62,35 @@ function renderSpeakerMute() {
 function savedSpeakerLevel() {
   try {
     const v = Number(localStorage.getItem(SPK_KEY));
-    return v > 0.001 && v <= 1 ? v : 0.3;
+    return v > 0.001 && v <= 1 ? v : speakerLevelFallback;
   } catch {
-    return 0.3;
+    return speakerLevelFallback;
+  }
+}
+
+let speakerLevelFallback = 0.3; // used when local storage is unavailable
+
+function setSavedSpeakerLevel(v) {
+  speakerLevelFallback = v;
+  try {
+    localStorage.setItem(SPK_KEY, String(v));
+  } catch {
+    /* kept in memory only */
+  }
+}
+
+/// Level a slider and its readout show: the device value, except for muted
+/// speakers, which show the level unmute will restore.
+function displayLevel(path) {
+  return path === SPK && speakerMuted() ? savedSpeakerLevel() : num(values.get(path));
+}
+
+/// Where a slider move goes: the device, or the restore level while muted.
+function sendLevel(path, v) {
+  if (path === SPK && speakerMuted()) {
+    setSavedSpeakerLevel(v);
+  } else {
+    send(path, v);
   }
 }
 
@@ -69,11 +98,7 @@ spkBtn.addEventListener("click", () => {
   if (speakerMuted()) {
     send(SPK, savedSpeakerLevel());
   } else {
-    try {
-      localStorage.setItem(SPK_KEY, String(num(values.get(SPK))));
-    } catch {
-      /* storage unavailable: unmute falls back to 30% */
-    }
+    setSavedSpeakerLevel(num(values.get(SPK)));
     send(SPK, 0);
   }
 });
@@ -120,7 +145,7 @@ for (const slider of $all('input[type="range"]')) {
   const push = () => {
     pending = null;
     last = performance.now();
-    send(path, Number(slider.value));
+    sendLevel(path, Number(slider.value));
   };
 
   slider.addEventListener("pointerdown", () => dragging.add(path));
@@ -132,9 +157,11 @@ for (const slider of $all('input[type="range"]')) {
   });
   slider.addEventListener("change", () => {
     if (pending) clearTimeout(pending);
+    const muted = path === SPK && speakerMuted();
     push();
     dragging.delete(path);
-    values.set(path, Number(slider.value));
+    // A muted speaker stays at 0 on the device; only the restore level moved.
+    if (!muted) values.set(path, Number(slider.value));
   });
   slider.addEventListener(
     "wheel",
@@ -144,7 +171,7 @@ for (const slider of $all('input[type="range"]')) {
       const v = Math.min(1, Math.max(0, Number(slider.value) + (e.deltaY < 0 ? step : -step)));
       slider.value = v.toFixed(2);
       show();
-      send(path, Number(slider.value));
+      sendLevel(path, Number(slider.value));
     },
     { passive: false },
   );
