@@ -176,3 +176,30 @@ Looks like it's used for preset lists for specific fat channel block presets.
 
 WRONG, it's for the device presets actually?
 TBD.
+
+### MS (meters, UDP)
+
+Sent over UDP to the port from the UM packet, to 127.0.0.1, about 40 times a
+second per block for as long as the device subscription lives. No extra
+request is needed. Same `UC\0\1` + size header as TCP packets:
+
+```
+"MS" | from u16 (device endpoint) | to u16 (client id) | block name [4]
+| 0u16 | count u16 | count × u16 value
+| sections u8 | sections × (kind u8, sub u8, start u16, count u16)
+```
+
+`levl` carries signal levels as linear amplitude (65535 = 0 dBFS). On the
+io24 (fw 1.28) its sections are:
+
+| kind | count | values |
+|------|-------|--------|
+| 0    | 4     | mic 1, mic 2 pre-fader; then the same post-fader |
+| 1    | 6     | Playback, Virtual A, Virtual B (L/R each) |
+| 4    | 4     | Stream Mix A, Stream Mix B (L/R each) |
+| 7    | 2     | Main L/R |
+
+`redu` carries gain reduction (65535 = none) in 6 sections of kind 0 with
+sub 1, 2, 4 and 0 (gate/comp/limiter per channel, guessed), kind 4 and kind 7.
+The mic-to-index mapping was inferred from levels with mics idle and music
+playing; see `src/meters.rs`.

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Lets the panel window listen for device events",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
