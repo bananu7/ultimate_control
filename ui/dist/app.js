@@ -27,36 +27,50 @@ function render(path) {
       const shown = displayLevel(path);
       el.value = shown;
       el.style.setProperty("--fill", `${shown * 100}%`);
-      el.classList.toggle("muted", path === SPK && speakerMuted());
+      el.classList.toggle("muted", path === SPK && (speakerMuted() || hardwareMuted()));
     }
   }
   for (const el of $all(`[data-out="${path}"]`)) {
     el.textContent = `${Math.round(displayLevel(path) * 100)}%`;
   }
   if (path === SPK) renderSpeakerMute();
+  // The interface's mute button changes how the speaker row looks.
+  if (path === HW_MUTE && values.has(SPK)) render(SPK);
   for (const el of $all(`[data-name="${path}"]`)) {
     if (typeof v === "string" && v) el.textContent = v;
   }
 }
 
-// Speaker mute. The io24 has no speaker mute parameter (the physical button's
-// hardwareMute is reverted by the device when set remotely), so this is a
-// soft mute: volume to 0, remembering the level to restore. Volume 0 counts
-// as muted, so turning the knob up unmutes. While muted the slider shows
-// (and edits) the level that unmuting restores, like the headphone slider.
+// Speaker mute. The io24's real speaker mute (main/ch1/hardwareMute, which
+// also lights the LED) belongs to the mute button on the interface: the
+// device reverts it when any client sets it, Universal Control included, so
+// the panel only shows it. The panel's own mute is a soft mute: volume to 0,
+// remembering the level to restore. Volume 0 counts as muted, so turning the
+// knob up unmutes. While soft-muted the slider shows (and edits) the level
+// that unmuting restores, like the headphone slider.
 const SPK = "global/mainOutVolume";
+const HW_MUTE = "main/ch1/hardwareMute";
 const SPK_KEY = "speakerLevelBeforeMute";
 const spkBtn = document.getElementById("spk-mute");
+const spkTitle = spkBtn.title;
 
 function speakerMuted() {
   return num(values.get(SPK) ?? 1) <= 0.001;
 }
 
+function hardwareMuted() {
+  return num(values.get(HW_MUTE) ?? 0) >= 0.5;
+}
+
 function renderSpeakerMute() {
-  const on = speakerMuted();
+  const hw = hardwareMuted();
+  const on = speakerMuted() || hw;
   spkBtn.classList.toggle("on", on);
   spkBtn.textContent = on ? "Muted" : "Mute";
   spkBtn.setAttribute("aria-pressed", String(on));
+  spkBtn.title = hw ? "Muted with the button on the interface; press it there to unmute" : spkTitle;
+  // Like Universal Control's red Main Out: the hardware mute colours the row.
+  spkBtn.closest(".level").classList.toggle("hw-muted", hw);
 }
 
 function savedSpeakerLevel() {
@@ -95,6 +109,8 @@ function sendLevel(path, v) {
 }
 
 spkBtn.addEventListener("click", () => {
+  // Muted on the interface: only its button can undo that (see the tooltip).
+  if (hardwareMuted() && !speakerMuted()) return;
   if (speakerMuted()) {
     send(SPK, savedSpeakerLevel());
   } else {

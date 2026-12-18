@@ -123,6 +123,10 @@ input[type=range] {
 }
 input[type=range].muted { opacity: .45; }
 
+/* Speakers muted by the button on the interface (its LED is on). */
+.level.hw-muted .label > span:first-child,
+.level.hw-muted output { color: var(--mute); }
+
 input[type=range]::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 3px;
